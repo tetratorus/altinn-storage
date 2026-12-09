@@ -308,6 +308,13 @@ public class ProcessController : ControllerBase
                 return BadRequest($"Invalid user object in {nameof(instanceEvent.User)}");
             }
 
+            if (!InstanceEventUserMatchesCaller(user!))
+            {
+                return BadRequest(
+                    $"{nameof(instanceEvent.User)} in InstanceEvent does not match the authenticated user"
+                );
+            }
+
             if (string.IsNullOrWhiteSpace(instanceEvent.InstanceId))
             {
                 return BadRequest("Missing instance ID in InstanceEvent");
@@ -545,6 +552,36 @@ public class ProcessController : ControllerBase
         existingInstance.Process = processState;
         existingInstance.LastChangedBy = User.GetUserOrOrgNo();
         existingInstance.LastChanged = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// End users and system users may only record instance events in their own name.
+    /// Service owners (tokens with an org claim) record events on behalf of the users acting in their apps.
+    /// </summary>
+    private bool InstanceEventUserMatchesCaller(PlatformUser eventUser)
+    {
+        if (!string.IsNullOrWhiteSpace(User.GetOrg()))
+        {
+            return true;
+        }
+
+        int? callerUserId = User.GetUserId();
+        if (callerUserId is not null)
+        {
+            return eventUser.UserId == callerUserId
+                && string.IsNullOrWhiteSpace(eventUser.OrgId)
+                && eventUser.SystemUserId is null;
+        }
+
+        Guid? callerSystemUserId = User.GetSystemUserId();
+        if (callerSystemUserId is not null)
+        {
+            return eventUser.SystemUserId == callerSystemUserId
+                && eventUser.UserId is null
+                && string.IsNullOrWhiteSpace(eventUser.OrgId);
+        }
+
+        return false;
     }
 
     internal static bool ValidateInstanceEventUserObject(

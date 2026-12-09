@@ -347,6 +347,173 @@ public class ProcessControllerTest : IClassFixture<TestApplicationFactory<Proces
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    public static TheoryData<string, int?, string?, string?> SpoofedEventUsers =>
+        new()
+        {
+            { "user", 4, null, null },
+            { "user", 3, "ttd", null },
+            { "user", null, "ttd", null },
+            { "user", 3, null, "00000000-0000-0000-0000-000000000001" },
+            { "systemuser", 3, null, null },
+            { "systemuser", null, null, "00000000-0000-0000-0000-000000000002" },
+            { "systemuser", null, "ttd", null },
+        };
+
+    [Theory]
+    [MemberData(nameof(SpoofedEventUsers))]
+    public async Task PutInstanceAndEvents_EventUserDoesNotMatchCaller_ReturnsBadRequest(
+        string callerType,
+        int? eventUserId,
+        string? eventOrgId,
+        string? eventSystemUserId
+    )
+    {
+        Guid instanceGuid = new("20a1353e-91cf-44d6-8ff7-f68993638ffe");
+        const string systemUserId = "00000000-0000-0000-0000-000000000001";
+        const string systemUserOrgNo = "312508729";
+        Mock<IInstanceRepository> repositoryMock = new();
+        repositoryMock
+            .Setup(repository =>
+                repository.GetOne(instanceGuid, true, It.IsAny<CancellationToken>())
+            )
+            .ReturnsAsync(
+                CreateVersionedInstanceSnapshot(instanceGuid, new StorageVersions(7, 11))
+            );
+        Mock<IInstanceMutationRepository> mutationRepositoryMock = new();
+        Mock<IProcessAuthorizer> processAuthorizerMock = new();
+        processAuthorizerMock
+            .Setup(authorizer =>
+                authorizer.AuthorizeProcessNext(
+                    It.IsAny<InstanceInternal>(),
+                    It.IsAny<ProcessState>()
+                )
+            )
+            .ReturnsAsync(true);
+        string token =
+            callerType == "user"
+                ? PrincipalUtil.GetToken(3, 1337, 3)
+                : PrincipalUtil.GetSystemUserToken(systemUserId, systemUserOrgNo);
+
+        using HttpResponseMessage response = await SendUpdateRequest(
+            useInstanceAndEventsEndpoint: true,
+            token,
+            $"1337/{instanceGuid}",
+            repositoryMock.Object,
+            mutationRepositoryMock.Object,
+            processAuthorizer: processAuthorizerMock.Object,
+            configureUpdate: update =>
+                update.Events = [
+                    new InstanceEvent
+                    {
+                        InstanceId = $"1337/{instanceGuid}",
+                        EventType = InstanceEventType.process_EndTask.ToString(),
+                        User = new PlatformUser
+                        {
+                            UserId = eventUserId,
+                            OrgId = eventOrgId,
+                            SystemUserId = eventSystemUserId is null
+                                ? null
+                                : Guid.Parse(eventSystemUserId),
+                            SystemUserOwnerOrgNo = eventSystemUserId is null
+                                ? null
+                                : systemUserOrgNo,
+                        },
+                    },
+                ]
+        );
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        mutationRepositoryMock.Verify(
+            repository =>
+                repository.Apply(
+                    It.IsAny<Guid>(),
+                    It.IsAny<long>(),
+                    It.IsAny<InstanceMutationCommit>(),
+                    It.IsAny<CancellationToken>()
+                ),
+            Times.Never
+        );
+    }
+
+    [Theory]
+    [InlineData("systemuser")]
+    [InlineData("serviceowner")]
+    public async Task PutInstanceAndEvents_EventUserAllowedForCaller_ReturnsOk(string callerType)
+    {
+        Guid instanceGuid = new("20a1353e-91cf-44d6-8ff7-f68993638ffe");
+        Guid systemUserId = new("00000000-0000-0000-0000-000000000001");
+        const string systemUserOrgNo = "312508729";
+        InstanceInternal snapshot = CreateVersionedInstanceSnapshot(
+            instanceGuid,
+            new StorageVersions(7, 11)
+        );
+        Mock<IInstanceRepository> repositoryMock = new();
+        repositoryMock
+            .Setup(repository =>
+                repository.GetOne(instanceGuid, true, It.IsAny<CancellationToken>())
+            )
+            .ReturnsAsync(snapshot);
+        Mock<IInstanceMutationRepository> mutationRepositoryMock = new();
+        mutationRepositoryMock
+            .Setup(repository =>
+                repository.Apply(
+                    instanceGuid,
+                    snapshot.InternalId,
+                    It.IsAny<InstanceMutationCommit>(),
+                    It.IsAny<CancellationToken>()
+                )
+            )
+            .ReturnsAsync(
+                (Guid _, long _, InstanceMutationCommit mutation, CancellationToken _) =>
+                    new InstanceMutationApplyResult(false, [], mutation.InstanceUpdates)
+            );
+        Mock<IProcessAuthorizer> processAuthorizerMock = new();
+        processAuthorizerMock
+            .Setup(authorizer =>
+                authorizer.AuthorizeProcessNext(
+                    It.IsAny<InstanceInternal>(),
+                    It.IsAny<ProcessState>()
+                )
+            )
+            .ReturnsAsync(true);
+        string token;
+        PlatformUser eventUser;
+        if (callerType == "systemuser")
+        {
+            token = PrincipalUtil.GetSystemUserToken(systemUserId.ToString(), systemUserOrgNo);
+            eventUser = new PlatformUser
+            {
+                SystemUserId = systemUserId,
+                SystemUserOwnerOrgNo = systemUserOrgNo,
+            };
+        }
+        else
+        {
+            token = PrincipalUtil.GetOrgToken("ttd");
+            eventUser = new PlatformUser { UserId = 3 };
+        }
+
+        using HttpResponseMessage response = await SendUpdateRequest(
+            useInstanceAndEventsEndpoint: true,
+            token,
+            $"1337/{instanceGuid}",
+            repositoryMock.Object,
+            mutationRepositoryMock.Object,
+            processAuthorizer: processAuthorizerMock.Object,
+            configureUpdate: update =>
+                update.Events = [
+                    new InstanceEvent
+                    {
+                        InstanceId = $"1337/{instanceGuid}",
+                        EventType = InstanceEventType.process_EndTask.ToString(),
+                        User = eventUser,
+                    },
+                ]
+        );
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     [Theory]
     [InlineData(false, null)]
     [InlineData(false, 7)]
@@ -1288,13 +1455,18 @@ public class ProcessControllerTest : IClassFixture<TestApplicationFactory<Proces
     }
 
     /// <summary>
-    /// Test case: Uses want to go back to a earlier state
-    /// Expected: Returns status ok.
+    /// Test case: Instance is at a confirmation task. User with write on Task_1 sends a process state
+    /// with a non-standard flow type pointing at Task_1, trying to have authorization evaluated against Task_1.
+    /// Expected: Returns forbidden.
     /// </summary>
     [Theory]
-    [MemberData(nameof(UpdateTestParameters))]
-    public async Task PutProcessGatewayReturn_UserIsAuthorized_ReturnStatusOK(
-        bool useInstanceAndEventsEndpoint
+    [InlineData(true, "x")]
+    [InlineData(false, "x")]
+    [InlineData(true, "AbandonCurrentReturnToNext")]
+    [InlineData(false, "AbandonCurrentReturnToNext")]
+    public async Task PutProcess_NonStandardFlowTypeTargetingAuthorizedTask_ReturnsForbidden(
+        bool useInstanceAndEventsEndpoint,
+        string flowType
     )
     {
         // Arrange
@@ -1310,14 +1482,15 @@ public class ProcessControllerTest : IClassFixture<TestApplicationFactory<Proces
                 state.CurrentTask = new ProcessElementInfo
                 {
                     ElementId = "Task_1",
-                    FlowType = "AbandonCurrentReturnToNext",
+                    FlowType = flowType,
                     AltinnTaskType = "data",
                 };
+                state.Ended = DateTime.UtcNow;
             }
         );
 
         // Assert
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     /// <summary>

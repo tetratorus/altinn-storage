@@ -116,20 +116,56 @@ public class ProcessAuthorizerTests
         );
     }
 
-    [Fact]
-    public async Task AuthorizeProcessNext_NonStandardFlowType_UsesNextProcessStateTaskType()
+    [Theory]
+    [InlineData("x")]
+    [InlineData("SomeGatewayFlow")]
+    [InlineData("AbandonCurrentReturnToNext")]
+    public async Task AuthorizeProcessNext_UnknownFlowType_ReturnsFalseWithoutConsultingPdp(
+        string flowType
+    )
     {
-        var instance = CreateInstance(taskId: "Task_1", altinnTaskType: "data");
+        var instance = CreateInstance(taskId: "Task_2", altinnTaskType: "confirmation");
         var nextState = new ProcessState
         {
             CurrentTask = new ProcessElementInfo
             {
-                ElementId = "Task_2",
-                AltinnTaskType = "signing",
-                FlowType = "SomeGatewayFlow",
+                ElementId = "Task_1",
+                AltinnTaskType = "data",
+                FlowType = flowType,
             },
         };
-        SetupAuthorizeAction("sign", "Task_2", true);
+        _authorizationMock
+            .Setup(a =>
+                a.AuthorizeInstanceAction(
+                    It.IsAny<InstanceInternal>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>()
+                )
+            )
+            .ReturnsAsync(true);
+
+        Assert.False(await CreateSut().AuthorizeProcessNext(instance, nextState));
+        _authorizationMock.Verify(
+            a =>
+                a.AuthorizeInstanceAction(
+                    It.IsAny<InstanceInternal>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>()
+                ),
+            Times.Never
+        );
+    }
+
+    [Fact]
+    public async Task AuthorizeProcessNext_EndedProcessState_UsesCurrentInstanceTask()
+    {
+        var instance = CreateInstance(taskId: "Task_2", altinnTaskType: "confirmation");
+        var nextState = new ProcessState { CurrentTask = null, Ended = DateTime.UtcNow };
+        SetupAuthorizeAction("write", "Task_1", true);
+
+        Assert.False(await CreateSut().AuthorizeProcessNext(instance, nextState));
+
+        SetupAuthorizeAction("confirm", "Task_2", true);
 
         Assert.True(await CreateSut().AuthorizeProcessNext(instance, nextState));
     }

@@ -14,7 +14,7 @@ public interface IProcessAuthorizer
     /// Checks authorization against the set of actions that allow process next for the current task type.
     /// </summary>
     /// <param name="instance">The instance to authorize against.</param>
-    /// <param name="nextProcessState">The incoming process state, used to handle flow type overrides (e.g. AbandonCurrentMoveToNext).</param>
+    /// <param name="nextProcessState">The incoming process state. Its flow type selects between completing (default) and abandoning (AbandonCurrentMoveToNext) the current task; any other flow type is denied.</param>
     Task<bool> AuthorizeProcessNext(InstanceInternal instance, ProcessState nextProcessState);
 
     /// <summary>
