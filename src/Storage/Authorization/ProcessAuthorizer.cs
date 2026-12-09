@@ -13,6 +13,9 @@ namespace Altinn.Platform.Storage.Authorization;
 /// </summary>
 public class ProcessAuthorizer : IProcessAuthorizer
 {
+    private const string CompleteCurrentMoveToNext = "CompleteCurrentMoveToNext";
+    private const string AbandonCurrentMoveToNext = "AbandonCurrentMoveToNext";
+
     private readonly IAuthorization _authorizationService;
     private readonly GeneralSettings _generalSettings;
 
@@ -109,21 +112,20 @@ public class ProcessAuthorizer : IProcessAuthorizer
             return false;
         }
 
+        // Authorization is always evaluated against the task the instance is currently in.
+        // Task values in the requested process state are caller-controlled and must never be used.
         string? taskId = instance.Process.CurrentTask.ElementId;
         string? altinnTaskType = instance.Process.CurrentTask.AltinnTaskType;
 
-        if (nextProcessState.CurrentTask?.FlowType == "AbandonCurrentMoveToNext")
+        string? flowType = nextProcessState.CurrentTask?.FlowType;
+        if (flowType == AbandonCurrentMoveToNext)
         {
             return await _authorizationService.AuthorizeInstanceAction(instance, "reject", taskId);
         }
 
-        if (
-            nextProcessState.CurrentTask?.FlowType is not null
-            && nextProcessState.CurrentTask.FlowType != "CompleteCurrentMoveToNext"
-        )
+        if (flowType is not null && flowType != CompleteCurrentMoveToNext)
         {
-            altinnTaskType = nextProcessState.CurrentTask.AltinnTaskType;
-            taskId = nextProcessState.CurrentTask.ElementId;
+            return false;
         }
 
         List<string> actions = GetActionsThatAllowProcessNextForTaskType(altinnTaskType);
